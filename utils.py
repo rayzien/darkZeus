@@ -438,7 +438,22 @@ def resume_from_captcha(restore_spam=True, restore_catch=True):
         invalidate_remote_config_cache()
         cfg = read_config()
         was_paused = is_captcha_paused(cfg)
-        prev_spam = str(cfg.get("captcha_prev_spam", "false") or "false").strip().lower() == "true"
+        prev_spam_raw = str(cfg.get("captcha_prev_spam", "") or "").strip().lower()
+        cur_spam_on = str(cfg.get("spam_enabled", "false") or "false").strip().lower() == "true"
+        try:
+            sent_cnt = int(str(cfg.get("spam_sent_count", "0") or "0").strip() or 0)
+        except ValueError:
+            sent_cnt = 0
+        has_configured_spawner = bool(
+            str(cfg.get("spam_custom_message", "") or "").strip()
+            or str(cfg.get("spam_infinity", "") or "").strip().lower() == "true"
+            or sent_cnt > 0
+        )
+        # Restore spawner if explicitly active pre-captcha, OR if resuming from a legacy halt with spawner configured
+        should_restore_spam = restore_spam and (
+            prev_spam_raw == "true"
+            or (prev_spam_raw == "" and not cur_spam_on and has_configured_spawner)
+        )
         updates = {
             "captcha_paused": "false",
             "captcha_url": "",
@@ -450,7 +465,7 @@ def resume_from_captcha(restore_spam=True, restore_catch=True):
         }
         if restore_catch:
             updates["catch_enabled"] = "true"
-        if restore_spam and prev_spam:
+        if should_restore_spam:
             updates["spam_enabled"] = "true"
         updated = write_config(updates, sync=True)
 
@@ -467,7 +482,7 @@ def resume_from_captcha(restore_spam=True, restore_catch=True):
         "was_paused": was_paused,
         "catch_enabled": updated.get("catch_enabled", "true") != "false",
         "spam_enabled": updated.get("spam_enabled", "false") == "true",
-        "restored_spam": bool(restore_spam and prev_spam),
+        "restored_spam": bool(should_restore_spam),
         "config": updated,
     }
 

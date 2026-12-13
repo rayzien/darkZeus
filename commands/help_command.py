@@ -30,6 +30,7 @@ COMMANDS_DOC = {
         "description": "AI Poketwo catching & failsafe controls",
         "commands": {
             "dark": ("Toggle Poketwo autocatcher ON/OFF.", ".dark"),
+            "resume": ("Clear persistent captcha lock after human verification and resume catching.", ".resume"),
             "cooldown": ("Display catch cooldown & protection status.", ".cooldown"),
             "stop": ("Emergency halt the autocatcher.", ".stop"),
         },
@@ -74,6 +75,11 @@ COMMAND_SUGGESTIONS = {
     "addlistener": "addl",
     "listener": "addl",
     "addlisten": "addl",
+    "verify": "resume",
+    "verifydone": "resume",
+    "unpause": "resume",
+    "captcha": "resume",
+    "human": "resume",
 }
 
 

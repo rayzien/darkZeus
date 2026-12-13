@@ -104,6 +104,7 @@ All commands work inside any Discord server channel or DM when sent by an author
 | Command | Syntax | Real Example | What It Does |
 | :--- | :--- | :--- | :--- |
 | **Toggle Catcher** | `.dark` | `.dark` | Toggles Pokémon autocatching ON (`ENGAGED`) or OFF (`HALTED`). |
+| **Human Verify Resume** | `.resume [catch]` | `.resume` | Clears persistent captcha pause in Supabase & restores catching/spawner (or use Dashboard Resume). |
 | **Cooldown Check** | `.cooldown` | `.cooldown` | Displays instant spawn mode and failsafe protection details. |
 | **Emergency Stop** | `.stop` | `.stop` | Immediately halts autocatching across the node. |
 | **Confirm Prompt** | `.yes` / `.accept` | `.yes` | Clicks Pokétwo's active confirmation button in the current channel. |

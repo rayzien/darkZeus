@@ -1,7 +1,7 @@
 import os
 import time
 import random
-from utils import read_config
+from utils import is_captcha_paused, read_config
 from web_server import add_log
 
 # SIGNATURE: DEPLOYED_BY_RAYZIEN_SPECIALIZED_SPAWNER_8F3B92
@@ -64,6 +64,9 @@ def run_spammer(bot, token, stop_event=None):
     while not _should_stop():
         try:
             config = read_config()
+            if is_captcha_paused(config):
+                _sleep(3)
+                continue
             spam_enabled = config.get("spam_enabled", "false").lower() == "true"
             target_channels = resolve_target_channels(config, token=token)
             delay_raw = config.get("spam_delay", "45.0")

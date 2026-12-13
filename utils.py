@@ -372,6 +372,105 @@ def adjust_pokecoins(delta=0, absolute=None):
         write_config({"pokecoins_balance": str(new_bal)}, sync=True)
         return new_bal
 
+
+def extract_captcha_url(text):
+    """Extracts the exact Poketwo human verification URL from a Discord message or embed."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"https?://verify\.poketwo\.net/captcha/[^\s>\"'\)\]<]+", raw, re.IGNORECASE)
+    if not m:
+        m = re.search(r"https?://[^\s>\"'\)\]<]+", raw, re.IGNORECASE)
+    if not m:
+        return ""
+    return m.group(0).rstrip(".,;!?")
+
+
+def is_captcha_paused(config=None):
+    """Returns True when the bot is persistently locked awaiting human captcha verification."""
+    cfg = config if config is not None else read_config()
+    return str((cfg or {}).get("captcha_paused", "false") or "false").strip().lower() == "true"
+
+
+def trigger_captcha_pause(captcha_url="", channel_id="", raw_content=""):
+    """Pauses catcher & spawner immediately, persists exact verification URL to Supabase, and alerts UI."""
+    clean_url = extract_captcha_url(captcha_url) or extract_captcha_url(raw_content) or str(captcha_url or "").strip()
+    with _CONFIG_RW_LOCK:
+        cfg = read_config()
+        already_paused = is_captcha_paused(cfg)
+        prev_catch = cfg.get("captcha_prev_catch") if already_paused else (
+            "true" if str(cfg.get("catch_enabled", "true")).lower() != "false" else "false"
+        )
+        prev_spam = cfg.get("captcha_prev_spam") if already_paused else (
+            "true" if str(cfg.get("spam_enabled", "false")).lower() == "true" else "false"
+        )
+        updates = {
+            "captcha_paused": "true",
+            "captcha_url": clean_url or str(cfg.get("captcha_url", "") or ""),
+            "captcha_channel_id": str(channel_id or cfg.get("captcha_channel_id", "") or ""),
+            "captcha_detected_at": str(int(time.time())),
+            "captcha_prev_catch": prev_catch or "true",
+            "captcha_prev_spam": prev_spam or "false",
+            "catch_enabled": "false",
+            "spam_enabled": "false",
+            "spam_paused_until": "0",
+        }
+        updated = write_config(updates, sync=True)
+
+    try:
+        import web_server
+        web_server.add_log(
+            f"[HUMAN VERIFY REQUIRED] Captcha detected! Link: {updates['captcha_url'] or 'Check Discord'} — ALL ENGINES PAUSED & SYNCED TO SUPABASE."
+        )
+        web_server.notify_captcha_alert(
+            updates["captcha_url"],
+            channel_id=updates["captcha_channel_id"],
+            detected_at=updates["captcha_detected_at"],
+        )
+    except Exception:
+        pass
+    return updated
+
+
+def resume_from_captcha(restore_spam=True, restore_catch=True):
+    """Clears persistent captcha lock in Supabase/config, restores engines, and updates connected UIs."""
+    with _CONFIG_RW_LOCK:
+        invalidate_remote_config_cache()
+        cfg = read_config()
+        was_paused = is_captcha_paused(cfg)
+        prev_spam = str(cfg.get("captcha_prev_spam", "false") or "false").strip().lower() == "true"
+        updates = {
+            "captcha_paused": "false",
+            "captcha_url": "",
+            "captcha_channel_id": "",
+            "captcha_detected_at": "",
+            "captcha_prev_catch": "",
+            "captcha_prev_spam": "",
+            "spam_paused_until": "0",
+        }
+        if restore_catch:
+            updates["catch_enabled"] = "true"
+        if restore_spam and prev_spam:
+            updates["spam_enabled"] = "true"
+        updated = write_config(updates, sync=True)
+
+    try:
+        import web_server
+        web_server.add_log(
+            f"[HUMAN VERIFIED] Engines resumed (catch_enabled={updated.get('catch_enabled')}, spam_enabled={updated.get('spam_enabled')})."
+        )
+        web_server.notify_captcha_resumed()
+    except Exception:
+        pass
+    return {
+        "resumed": True,
+        "was_paused": was_paused,
+        "catch_enabled": updated.get("catch_enabled", "true") != "false",
+        "spam_enabled": updated.get("spam_enabled", "false") == "true",
+        "restored_spam": bool(restore_spam and prev_spam),
+        "config": updated,
+    }
+
 self_info_cache = {}
 
 def get_self_info(token):

@@ -21,7 +21,7 @@ from .core_commands import (
     handle_addl,
     handle_dashboard,
 )
-from .catcher_commands import handle_dark, handle_cooldown, handle_stop
+from .catcher_commands import handle_dark, handle_cooldown, handle_stop, handle_resume
 from .prompt_commands import handle_prompt_action
 from .purge_commands import handle_purge
 from .history_command import handle_history
@@ -112,6 +112,9 @@ def dispatch_command(cmd, args, content, prefix, state, token, channel_id, autho
 
     elif cmd == "stop":
         return handle_stop(bot, token, channel_id, update_state_func, prefix)
+
+    elif cmd in ("resume", "verifydone", "unpause"):
+        return handle_resume(bot, token, channel_id, state, args=args, update_state_func=update_state_func)
 
     elif cmd in ["purge", "purgeall"]:
         return handle_purge(bot, token, channel_id, author_id, args, state)

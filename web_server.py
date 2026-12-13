@@ -289,6 +289,37 @@ def broadcast_balance(coins, persist=True):
             pass
     _broadcast(json.dumps({"type": "balance_update", "data": clean_val}))
 
+def notify_captcha_alert(captcha_url="", channel_id="", detected_at=""):
+    """Broadcasts live human verification pause + exact URL to all dashboard clients."""
+    _sync_supabase(
+        "save_runtime_state",
+        "default",
+        "captcha_paused",
+        str(captcha_url or ""),
+        {"state": "captcha_paused", "url": str(captcha_url or ""), "channel_id": str(channel_id or ""), "ts": time.time()},
+    )
+    _broadcast(json.dumps({
+        "type": "captcha_alert",
+        "data": {
+            "paused": True,
+            "url": str(captcha_url or ""),
+            "channel_id": str(channel_id or ""),
+            "detected_at": str(detected_at or ""),
+        },
+    }))
+    _broadcast(json.dumps({"type": "config", "data": read_config()}))
+
+
+def notify_captcha_resumed():
+    """Clears captcha banner across all connected dashboards after human verification."""
+    global CURRENT_ENGINE_STATE
+    CURRENT_ENGINE_STATE = {"state": "reset", "image_url": "", "ts": time.time()}
+    _sync_supabase("save_runtime_state", "default", "reset", "", CURRENT_ENGINE_STATE)
+    _broadcast(json.dumps({"type": "captcha_alert", "data": {"paused": False, "url": ""}}))
+    _broadcast(json.dumps({"type": "engine_state", "data": "reset", "image_url": ""}))
+    _broadcast(json.dumps({"type": "config", "data": read_config()}))
+
+
 def _broadcast(message):
     global _loop
     if _loop and WS_CLIENTS:
@@ -364,6 +395,17 @@ async def ws_handler(request):
         await ws.send_json({"type": "logs", "data": LOGS[-200:]})
         await ws.send_json({"type": "structured_logs", "data": STRUCTURED_LOGS})
         await ws.send_json({"type": "balance_update", "data": config.get("pokecoins_balance", "0")})
+        from utils import is_captcha_paused as _is_cap_paused
+        if _is_cap_paused(config):
+            await ws.send_json({
+                "type": "captcha_alert",
+                "data": {
+                    "paused": True,
+                    "url": config.get("captcha_url", ""),
+                    "channel_id": config.get("captcha_channel_id", ""),
+                    "detected_at": config.get("captcha_detected_at", ""),
+                },
+            })
         state_age = time.time() - CURRENT_ENGINE_STATE.get("ts", 0.0)
         cur_state = CURRENT_ENGINE_STATE.get("state")
         if cur_state in ("detected", "identified", "catch_sent") and state_age >= 15.0:
@@ -420,6 +462,11 @@ async def ws_handler(request):
                     elif msg_type == "clear_history":
                         clear_history()
 
+                    elif msg_type == "resume_captcha":
+                        from utils import resume_from_captcha
+                        res = resume_from_captcha(restore_spam=True, restore_catch=True)
+                        await ws.send_json({"type": "action_result", "data": {"success": True, "action": "resume_captcha", **res}})
+
                 except Exception as e:
                     add_log(f"WS message error: {e}")
             elif msg.type in (web.WSMsgType.ERROR, web.WSMsgType.CLOSE):
@@ -460,7 +507,8 @@ async def handle_clear_logs(request):
     return web.json_response({"status": "cleared"})
 
 async def handle_health(request):
-    from utils import is_render_env, _is_supabase_env_active
+    from utils import is_render_env, _is_supabase_env_active, is_captcha_paused
+    cfg = read_config()
     return web.json_response({
         "status": "ok",
         "project": os.getenv("PROJECT_NAME", "DARK ZEUS"),
@@ -468,7 +516,25 @@ async def handle_health(request):
         "dashboard_url": get_dashboard_url(),
         "render_mode": is_render_env(),
         "supabase_active": _is_supabase_env_active(),
+        "captcha_paused": is_captcha_paused(cfg),
+        "captcha_url": cfg.get("captcha_url", ""),
     })
+
+
+async def handle_captcha_resume(request):
+    try:
+        from utils import resume_from_captcha
+        body = {}
+        try:
+            if request.body_exists:
+                body = await request.json()
+        except Exception:
+            body = {}
+        restore_spam = bool(body.get("restore_spam", True)) if isinstance(body, dict) else True
+        res = resume_from_captcha(restore_spam=restore_spam, restore_catch=True)
+        return web.json_response({"status": "resumed", **res})
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=500)
 
 async def handle_get_commands(request):
     try:
@@ -624,6 +690,7 @@ def build_app():
     app.router.add_get('/api/commands', handle_get_commands)
     app.router.add_get('/api/config', handle_get_config)
     app.router.add_post('/api/config', handle_post_config)
+    app.router.add_post('/api/captcha/resume', handle_captcha_resume)
     app.router.add_get('/api/logs', handle_get_logs)
     app.router.add_post('/api/logs/clear', handle_clear_logs)
     app.router.add_get('/api/history', handle_get_history)

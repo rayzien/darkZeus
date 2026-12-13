@@ -363,6 +363,20 @@ function connectWebSocket() {
             if (pEl) {
                 pEl.textContent = parseInt(frame.data || 0).toLocaleString();
             }
+        } else if (frame.type === 'captcha_alert') {
+            const d = frame.data || {};
+            if (d.paused) {
+                localConfig.captcha_paused = 'true';
+                if (d.url) localConfig.captcha_url = d.url;
+                renderCaptchaBanner(d);
+                playSound('fail');
+                showToast('CAPTCHA PAUSED', d.url || 'Human verification required!');
+            } else {
+                localConfig.captcha_paused = 'false';
+                localConfig.captcha_url = '';
+                renderCaptchaBanner({ paused: false });
+                showToast('RESUMED', 'Human verification cleared — Dark Zeus resumed.');
+            }
         } else if (frame.type === 'action_result') {
             const d = frame.data || {};
             showToast(d.success ? 'ACTION OK' : 'ACTION FAILED', d.success ? `${d.action || 'Action'} executed` : (d.error || 'Unknown error'));
@@ -993,6 +1007,8 @@ function renderConfigToInputs() {
     if (hfModelStat) {
         hfModelStat.textContent = 'Model: ' + (localConfig.huggingface_model ? localConfig.huggingface_model.split('/').pop() : 'Pokemon-classifier-gen9-1025');
     }
+
+    renderCaptchaBanner();
 }
 
 function toggleSpammer() {
@@ -1371,7 +1387,13 @@ async function pushConfig(deltaOverride = null) {
         'last_balance_check',
         'spam_paused_until',
         'render_ai_wait_sec',
-        'render_ai_last_sec'
+        'render_ai_last_sec',
+        'captcha_paused',
+        'captcha_url',
+        'captcha_channel_id',
+        'captcha_detected_at',
+        'captcha_prev_catch',
+        'captcha_prev_spam'
     ]);
     let payload;
     if (deltaOverride && typeof deltaOverride === 'object') {
@@ -2363,5 +2385,127 @@ window.closeMenu = function() {
     const ham = document.getElementById('ham');
     if(ham && ham.classList.contains('open')) {
         window.toggleMenu();
+    }
+}
+
+function _safeHttpUrl(rawUrl) {
+    const u = String(rawUrl || '').trim();
+    return /^https?:\/\/[^\s"'<>]+$/i.test(u) ? u : '';
+}
+
+function renderCaptchaBanner(alertData = null) {
+    const paused = alertData ? Boolean(alertData.paused) : (String(localConfig.captcha_paused || '').toLowerCase() === 'true');
+    const rawUrl = alertData && alertData.url ? alertData.url : (localConfig.captcha_url || '');
+    const safeUrl = _safeHttpUrl(rawUrl);
+
+    let banner = document.getElementById('zeus-captcha-banner');
+    if (!paused) {
+        if (banner) banner.style.display = 'none';
+        return;
+    }
+
+    if (!banner) {
+        banner = document.createElement('div');
+        banner.id = 'zeus-captcha-banner';
+        banner.className = 'zeus-captcha-banner';
+        banner.setAttribute('role', 'alert');
+        banner.innerHTML = `
+            <div class="zeus-captcha-inner">
+                <div class="zeus-captcha-copy">
+                    <div class="zeus-captcha-badge">HUMAN VERIFICATION REQUIRED — ALL ENGINES PAUSED</div>
+                    <div class="zeus-captcha-sub">Complete Pokétwo's verification challenge below, then click Resume or type <code>${_escapeHtml(localConfig.prefix || '.')}resume</code> in Discord.</div>
+                    <div class="zeus-captcha-url-row">
+                        <a id="zeus-captcha-link" class="zeus-captcha-url" target="_blank" rel="noopener noreferrer"></a>
+                    </div>
+                </div>
+                <div class="zeus-captcha-actions">
+                    <a id="zeus-captcha-open-btn" class="btn btn-primary zeus-captcha-btn" target="_blank" rel="noopener noreferrer">OPEN LINK</a>
+                    <button type="button" class="btn btn-ghost-dark zeus-captcha-btn" onclick="copyCaptchaLink()">COPY URL</button>
+                    <button type="button" id="zeus-captcha-resume-btn" class="btn zeus-captcha-resume-btn" onclick="resumeFromCaptcha()">I VERIFIED — RESUME</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(banner);
+    }
+
+    const linkEl = document.getElementById('zeus-captcha-link');
+    const openBtn = document.getElementById('zeus-captcha-open-btn');
+    if (linkEl) {
+        if (safeUrl) {
+            linkEl.href = safeUrl;
+            linkEl.textContent = safeUrl;
+            linkEl.style.display = 'inline-block';
+        } else {
+            linkEl.removeAttribute('href');
+            linkEl.textContent = 'Check Discord channel for Pokétwo captcha verification link';
+        }
+    }
+    if (openBtn) {
+        if (safeUrl) {
+            openBtn.href = safeUrl;
+            openBtn.style.display = 'inline-flex';
+        } else {
+            openBtn.style.display = 'none';
+        }
+    }
+    banner.style.display = 'block';
+
+    const flowDetails = document.getElementById('flow-details');
+    if (flowDetails) {
+        flowDetails.textContent = safeUrl
+            ? `PAUSED ON CAPTCHA — Open ${safeUrl} and Resume`
+            : 'PAUSED ON CAPTCHA — Complete verification & Resume';
+    }
+}
+
+function copyCaptchaLink() {
+    const u = _safeHttpUrl(localConfig.captcha_url || '');
+    if (!u) {
+        showToast('CAPTCHA', 'No verification URL recorded yet.');
+        return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(u).then(() => {
+            showToast('COPIED', 'Verification URL copied to clipboard.');
+        }).catch(() => {});
+    }
+}
+
+async function resumeFromCaptcha() {
+    playSound('click');
+    const btn = document.getElementById('zeus-captcha-resume-btn');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'RESUMING...';
+    }
+    try {
+        const r = await fetch('/api/captcha/resume', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ restore_spam: true })
+        });
+        if (r.ok) {
+            const d = await r.json();
+            if (d.config && typeof d.config === 'object') {
+                localConfig = d.config;
+            } else {
+                localConfig.captcha_paused = 'false';
+                localConfig.captcha_url = '';
+            }
+            renderConfigToInputs();
+            renderCaptchaBanner({ paused: false });
+            playSound('toggle-on');
+            showToast('BOT RESUMED', 'Human verification cleared and engines restored.');
+            return;
+        }
+    } catch (e) {
+        console.error('Resume captcha HTTP failed:', e);
+    }
+    if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: 'resume_captcha' }));
+    }
+    if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'I VERIFIED — RESUME';
     }
 }

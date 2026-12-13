@@ -18,6 +18,9 @@ from utils import (
     normalize_hint_token,
     get_self_id,
     is_render_env,
+    extract_captcha_url,
+    is_captcha_paused,
+    trigger_captcha_pause,
 )
 from utility_controller import get_node_state, update_node_state
 
@@ -610,26 +613,43 @@ def on_message(resp, bot, token, stop_event=None):
         author_id = msg.get("author", {}).get("id")
         content = msg.get("content", "")
         channel_id = msg.get("channel_id")
-        
+        embeds = msg.get("embeds") or []
+        guild_id = msg.get("guild_id")
+
+        # Captcha Security Failsafe Scanner (runs BEFORE channel filters so DM/off-channel captchas never slip past)
+        if author_id == POKETWO_ID:
+            full_msg_text = _extract_full_embed_text(content, embeds)
+            low_msg = full_msg_text.lower()
+            is_captcha = (
+                "verify.poketwo.net/captcha" in low_msg
+                or "please tell us you're human" in low_msg
+                or ("whoa there" in low_msg and "human" in low_msg)
+                or ("captcha" in low_msg and ("verify" in low_msg or "http" in low_msg))
+            )
+            if is_captcha:
+                try:
+                    exact_url = extract_captcha_url(full_msg_text) or extract_captcha_url(content)
+                    print_and_log(
+                        f"[{PROJECT_NAME}] [CAPTCHA DETECTED] Pausing all engines! Verify here: {exact_url or content}",
+                        "\033[91m",
+                    )
+                    trigger_captcha_pause(exact_url, channel_id=channel_id, raw_content=full_msg_text)
+                except Exception as e:
+                    print(f"[{PROJECT_NAME}] Failed to halt on captcha: {e}")
+                return
+
         state = get_node_state(token)
         config = read_config()
+        if is_captcha_paused(config):
+            return
+
         target_channels_str = state.get("pokemon_channel", "").strip()
-        guild_id = msg.get("guild_id")
         
         # Enforce listening strictly to the configured Pokemon Channels or Guilds
         if target_channels_str:
             allowed = [c.strip() for c in target_channels_str.split(",") if c.strip()]
             if channel_id not in allowed and str(guild_id) not in allowed:
                 return
-        
-        # Captcha Security Failsafe Scanner
-        if author_id == POKETWO_ID and ("verify" in content.lower() or "captcha" in content.lower() or ("http" in content.lower() and "link" in content.lower())):
-            try:
-                from web_server import add_log
-                update_node_state(token, {"catch_enabled": False, "spam_enabled": False})
-                add_log(f"ALERT: Captcha detected! Link: {content} — AUTO-HALTED ALL ENGINES FOR SECURITY.")
-            except Exception as e:
-                print(f"[{PROJECT_NAME}] Failed to halt on captcha: {e}")
         
         # Prompt Confirmation Scanner
         if author_id == POKETWO_ID and msg.get("components"):
@@ -1112,6 +1132,8 @@ def run_balance_checker(bot, token=None, stop_event=None):
         sleep_seconds = 300
         try:
             config = read_config()
+            if is_captcha_paused(config):
+                continue
             now = time.time()
             if should_send_balance_check(config, now=now):
                 state = get_node_state(token) if token else {}
